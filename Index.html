@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GCP 驅動的 CRM 平台</title>
+  <!-- 引入 Bootstrap 5 CSS -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+  
+  <div class="container py-5">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+      <h2>客戶管理平台 (GCP Firestore)</h2>
+      <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#customerModal">+ 新增客戶</button>
+    </div>
+
+    <!-- 客戶列表表格 -->
+    <div class="card shadow-sm">
+      <div class="card-body p-0">
+        <table class="table table-hover mb-0 align-middle">
+          <thead class="table-dark">
+            <tr>
+              <th>姓名</th>
+              <th>Email</th>
+              <th>電話</th>
+              <th>公司</th>
+              <th>狀態</th>
+              <th>建立時間</th>
+            </tr>
+          </thead>
+          <tbody id="customerTableBody">
+            <tr><td colspan="6" class="text-center py-4 text-muted">資料載入中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新增客戶 Modal (彈出視窗) -->
+  <div class="modal fade" id="customerModal" tabindex="-1">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">新增客戶資料</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <form id="customerForm">
+            <div class="mb-3">
+              <label class="form-label">姓名 *</label>
+              <input type="text" class="form-control" id="name" required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label">Email *</label>
+              <input type="email" class="form-control" id="email" required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label">電話</label>
+              <input type="text" class="form-control" id="phone">
+            </div>
+            <div class="mb-3">
+              <label class="form-label">公司</label>
+              <input type="text" class="form-control" id="company">
+            </div>
+            <div class="modal-footer px-0 pb-0">
+              <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+              <button type="submit" class="btn btn-primary" id="submitBtn">儲存</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 引入 Bootstrap JS -->
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+  <!-- 前端與後端溝通邏輯 -->
+  <script>
+    // 網頁載入完成後，自動向後端要資料
+    document.addEventListener("DOMContentLoaded", loadCustomers);
+
+    function loadCustomers() {
+      // 呼叫 Code.gs 中的 getCustomers()
+      google.script.run
+        .withSuccessHandler(renderTable)
+        .withFailureHandler(function(err) {
+          alert("載入失敗: " + err.message);
+        })
+        .getCustomers();
+    }
+
+    function renderTable(customers) {
+      var tbody = document.getElementById("customerTableBody");
+      if (!customers || customers.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center py-4 text-muted">目前尚無客戶資料</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = customers.map(c => `
+        <tr>
+          <td class="fw-bold">${escapeHtml(c.name || '')}</td>
+          <td>${escapeHtml(c.email || '')}</td>
+          <td>${escapeHtml(c.phone || '')}</td>
+          <td>${escapeHtml(c.company || '')}</td>
+          <td><span class="badge bg-success">${escapeHtml(c.status || 'Active')}</span></td>
+          <td><small class="text-muted">${c.createdAt ? new Date(c.createdAt).toLocaleString() : ''}</small></td>
+        </tr>
+      `).join('');
+    }
+
+    // 監聽表單送出事件
+    document.getElementById("customerForm").addEventListener("submit", function(e) {
+      e.preventDefault();
+      
+      var submitBtn = document.getElementById("submitBtn");
+      submitBtn.disabled = true;
+      submitBtn.innerText = "儲存中...";
+
+      var formData = {
+        name: document.getElementById("name").value,
+        email: document.getElementById("email").value,
+        phone: document.getElementById("phone").value,
+        company: document.getElementById("company").value,
+        status: "Active"
+      };
+
+      // 呼叫 Code.gs 中的 addCustomer(formData)
+      google.script.run
+        .withSuccessHandler(function(res) {
+          alert(res.message);
+          // 關閉 Modal
+          var modalEl = document.getElementById('customerModal');
+          var modal = bootstrap.Modal.getInstance(modalEl);
+          modal.hide();
+          
+          // 清空表單並重設按鈕
+          document.getElementById("customerForm").reset();
+          submitBtn.disabled = false;
+          submitBtn.innerText = "儲存";
+
+          // 重新載入表格
+          loadCustomers();
+        })
+        .withFailureHandler(function(err) {
+          alert("新增失敗: " + err.message);
+          submitBtn.disabled = false;
+          submitBtn.innerText = "儲存";
+        })
+        .addCustomer(formData);
+    });
+
+    // 簡單的防 XSS 跳脫字元工具
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+  </script>
+</body>
+</html>
