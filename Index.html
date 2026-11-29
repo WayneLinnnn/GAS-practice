@@ -4,157 +4,1079 @@
   <base target="_top">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GCP 驅動的 CRM 平台</title>
-  <!-- 引入 Bootstrap 5 CSS -->
+  <title>洗衣與學號繡製客戶管理</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body { background: #f5f7fa; }
+    .table th { white-space: nowrap; }
+    .search-box { max-width: 360px; }
+    .notes-cell { max-width: 180px; white-space: pre-wrap; }
+    #customerModal .modal-content { max-height: calc(100vh - 1rem); }
+    #customerModal form { display: flex; flex-direction: column; min-height: 0; }
+    #customerModal .modal-body { overflow-y: auto; min-height: 0; }
+    .attachment-list, .item-details { overflow-wrap: anywhere; }
+    .item-card { border-left: 4px solid #0d6efd; }
+    .receipt-table th { width: 30%; }
+    .pre-wrap { white-space: pre-wrap; }
+    .metric-card .metric-value { font-size: 1.35rem; font-weight: 700; }
+    @media print {
+      body { background: #fff; }
+    }
+  </style>
 </head>
-<body class="bg-light">
-  
-  <div class="container py-5">
-    <div class="d-flex justify-content-between align-items-center mb-4">
-      <h2>客戶管理平台 (GCP Firestore)</h2>
-      <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#customerModal">+ 新增客戶</button>
-    </div>
+<body>
+  <main class="container py-4 py-md-5">
+    <header class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
+      <div>
+        <h1 class="h3 mb-1">洗衣與學號繡製客戶管理</h1>
+        <p class="text-muted mb-0">管理客戶資料、逐件衣物需求、服務與付款紀錄</p>
+      </div>
+      <button class="btn btn-primary" type="button" onclick="openNewCustomerModal()">+ 新增收件紀錄</button>
+    </header>
 
-    <!-- 客戶列表表格 -->
-    <div class="card shadow-sm">
-      <div class="card-body p-0">
+    <div id="notice" class="alert d-none" role="alert"></div>
+
+    <section class="card shadow-sm mb-4" aria-labelledby="reportHeading">
+      <div class="card-header bg-white">
+        <h2 id="reportHeading" class="h5 mb-0">營收統計與資料容量</h2>
+      </div>
+      <div class="card-body">
+        <div class="row g-3 align-items-end mb-4">
+          <div class="col-sm-4 col-md-3">
+            <label for="reportPeriod" class="form-label">統計期間</label>
+            <select id="reportPeriod" class="form-select">
+              <option value="week">週</option>
+              <option value="month" selected>月</option>
+              <option value="year">年</option>
+            </select>
+          </div>
+          <div class="col-sm-5 col-md-4">
+            <label for="reportDate" class="form-label">選擇週／月／年的日期</label>
+            <input id="reportDate" class="form-control" type="date">
+          </div>
+          <div class="col-sm-3 col-md-2">
+            <div id="reportPeriodLabel" class="small text-muted"></div>
+          </div>
+        </div>
+        <div class="row g-3" id="reportMetrics">
+          <div class="col-6 col-lg metric-card"><div class="border rounded p-3 h-100">
+            <div class="small text-muted">收件單</div><div class="metric-value" id="metricOrders">0</div>
+          </div></div>
+          <div class="col-6 col-lg metric-card"><div class="border rounded p-3 h-100">
+            <div class="small text-muted">客戶數</div><div class="metric-value" id="metricCustomers">0</div>
+          </div></div>
+          <div class="col-6 col-lg metric-card"><div class="border rounded p-3 h-100">
+            <div class="small text-muted">衣物件數</div><div class="metric-value" id="metricQuantity">0</div>
+          </div></div>
+          <div class="col-6 col-lg metric-card"><div class="border rounded p-3 h-100">
+            <div class="small text-muted">應收營收</div><div class="metric-value" id="metricRevenue">NT$0</div>
+          </div></div>
+          <div class="col-6 col-lg metric-card"><div class="border rounded p-3 h-100">
+            <div class="small text-muted">已收款</div><div class="metric-value text-success" id="metricPaid">NT$0</div>
+          </div></div>
+          <div class="col-6 col-lg metric-card"><div class="border rounded p-3 h-100">
+            <div class="small text-muted">未收款</div><div class="metric-value text-danger" id="metricUnpaid">NT$0</div>
+          </div></div>
+        </div>
+        <div id="capacityNotice" class="alert alert-success mt-3 mb-0 py-2" role="status">
+          等待收件資料載入後估算容量…
+        </div>
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mt-3">
+          <div id="cleanupStatus" class="small text-muted" role="status">自動封存清理狀態載入中…</div>
+          <div class="d-flex gap-2">
+            <button class="btn btn-sm btn-outline-danger" id="disableCleanupButton" type="button">停用自動清理</button>
+            <button class="btn btn-sm btn-outline-primary" id="enableCleanupButton" type="button">啟用每日封存清理</button>
+          </div>
+        </div>
+        <div class="form-text mt-2">
+          啟用後約每日凌晨 3 時檢查；僅在文件估算達 80% 時清理建立日超過 2 年的最舊紀錄，先封存 JSON 與附件副本，再刪除 Firestore 紀錄並將原附件移至垃圾桶。每次最多 20 筆。封存副本會持續佔用 Google Drive 空間。
+          Firestore 實際用量（含索引）請以 Firebase Console 的 Firestore「Usage」頁面為準；此處僅估算本平台已載入的文件內容，不含索引、其他集合或 Google Drive 附件。
+        </div>
+      </div>
+    </section>
+
+    <section class="card shadow-sm">
+      <div class="card-header bg-white border-0 pt-3">
+        <div class="d-flex flex-column gap-3">
+          <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3">
+            <h2 class="h5 mb-0">依日期管理收件紀錄 <span id="recordCount" class="badge text-bg-secondary">0</span></h2>
+            <label class="search-box w-100">
+            <span class="visually-hidden">搜尋客戶或收件資料</span>
+            <input id="searchInput" class="form-control" type="search" placeholder="搜尋姓名、電話、學校或服務項目">
+            </label>
+          </div>
+          <div class="row g-2 align-items-end">
+            <div class="col-sm-4 col-md-2">
+              <label for="listDateMode" class="form-label small mb-1">名單日期</label>
+              <select id="listDateMode" class="form-select form-select-sm">
+                <option value="day" selected>指定日</option>
+                <option value="range">日期區間</option>
+                <option value="all">全部日期</option>
+              </select>
+            </div>
+            <div class="col-sm-4 col-md-3" id="listFromGroup">
+              <label for="listDateFrom" class="form-label small mb-1">日期／起始日</label>
+              <input id="listDateFrom" class="form-control form-control-sm" type="date">
+            </div>
+            <div class="col-sm-4 col-md-3 d-none" id="listToGroup">
+              <label for="listDateTo" class="form-label small mb-1">結束日</label>
+              <input id="listDateTo" class="form-control form-control-sm" type="date">
+            </div>
+            <div class="col-sm-4 col-md-2">
+              <button class="btn btn-sm btn-outline-secondary" type="button" id="todayButton">回到今天</button>
+            </div>
+            <div class="col-12 small text-muted" id="listDateLabel"></div>
+          </div>
+        </div>
+      </div>
+      <div class="table-responsive">
         <table class="table table-hover mb-0 align-middle">
-          <thead class="table-dark">
+          <thead class="table-light">
             <tr>
-              <th>姓名</th>
-              <th>Email</th>
-              <th>電話</th>
-              <th>公司</th>
-              <th>狀態</th>
-              <th>建立時間</th>
+              <th>客戶</th>
+              <th>學校／學生</th>
+              <th>衣物明細</th>
+              <th>總件數</th>
+              <th>總金額</th>
+              <th>付款</th>
+              <th>附件</th>
+              <th>備註</th>
+              <th class="text-end">操作</th>
             </tr>
           </thead>
           <tbody id="customerTableBody">
-            <tr><td colspan="6" class="text-center py-4 text-muted">資料載入中...</td></tr>
+            <tr><td colspan="9" class="text-center py-4 text-muted">資料載入中...</td></tr>
           </tbody>
         </table>
       </div>
-    </div>
-  </div>
+    </section>
+  </main>
 
-  <!-- 新增客戶 Modal (彈出視窗) -->
-  <div class="modal fade" id="customerModal" tabindex="-1">
-    <div class="modal-dialog">
+  <div class="modal fade" id="customerModal" tabindex="-1" aria-labelledby="modalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
       <div class="modal-content">
-        <div class="modal-header">
-          <h5 class="modal-title">新增客戶資料</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-        </div>
-        <div class="modal-body">
-          <form id="customerForm">
-            <div class="mb-3">
-              <label class="form-label">姓名 *</label>
-              <input type="text" class="form-control" id="name" required>
+        <form id="customerForm">
+          <div class="modal-header">
+            <h2 class="modal-title fs-5" id="modalTitle">新增收件紀錄</h2>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="關閉"></button>
+          </div>
+          <div class="modal-body">
+            <div id="entryView">
+              <input type="hidden" id="customerId">
+              <h3 class="h6 text-primary">客戶／學生資料</h3>
+              <div class="row g-3 mb-4">
+                <div class="col-md-4">
+                  <label for="name" class="form-label">客戶姓名 *</label>
+                  <input type="text" class="form-control" id="name" maxlength="100" required>
+                </div>
+                <div class="col-md-4">
+                  <label for="phone" class="form-label">聯絡電話 *</label>
+                  <input type="tel" class="form-control" id="phone" maxlength="40" required>
+                </div>
+                <div class="col-md-4">
+                  <label for="email" class="form-label">Email（選填）</label>
+                  <input type="email" class="form-control" id="email" maxlength="200">
+                </div>
+                <div class="col-md-6">
+                  <label for="school" class="form-label">學校</label>
+                  <input type="text" class="form-control" id="school" maxlength="150" placeholder="例如：○○國小">
+                </div>
+                <div class="col-md-3">
+                  <label for="studentName" class="form-label">學生姓名</label>
+                  <input type="text" class="form-control" id="studentName" maxlength="100">
+                </div>
+                <div class="col-md-3">
+                  <label for="studentNumber" class="form-label">學號</label>
+                  <input type="text" class="form-control" id="studentNumber" maxlength="50">
+                </div>
+              </div>
+
+              <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2 mb-2">
+                <div>
+                  <h3 class="h6 text-primary mb-1">衣物與服務品項</h3>
+                  <div class="form-text">每件衣物分開新增，可分別設定服務、客製需求、繡字、金額及附件。</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline-primary flex-shrink-0" id="addItemBtn">＋ 新增衣物品項</button>
+              </div>
+              <div id="existingOrderAttachments" class="small text-muted mb-2"></div>
+              <div id="itemsContainer" class="d-grid gap-3 mb-4"></div>
+
+              <div class="row g-3">
+                <div class="col-md-8">
+                  <label for="notes" class="form-label">整筆收件備註</label>
+                  <textarea class="form-control" id="notes" rows="2" maxlength="1000" placeholder="整筆訂單共通的備註"></textarea>
+                </div>
+                <div class="col-md-4 d-flex align-items-end pb-2">
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="paid">
+                    <label class="form-check-label" for="paid">已先付款／已收款</label>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div class="mb-3">
-              <label class="form-label">Email *</label>
-              <input type="email" class="form-control" id="email" required>
-            </div>
-            <div class="mb-3">
-              <label class="form-label">電話</label>
-              <input type="text" class="form-control" id="phone">
-            </div>
-            <div class="mb-3">
-              <label class="form-label">公司</label>
-              <input type="text" class="form-control" id="company">
-            </div>
-            <div class="modal-footer px-0 pb-0">
-              <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
-              <button type="submit" class="btn btn-primary" id="submitBtn">儲存</button>
-            </div>
-          </form>
-        </div>
+            <section id="summaryView" class="d-none" aria-labelledby="summaryHeading">
+              <h3 id="summaryHeading" class="h5 mb-3">收件明細確認</h3>
+              <div id="summaryContent"></div>
+              <p class="small text-muted mt-3 mb-0">請先下載此明細留存，再按「確認並儲存」寫入資料庫。</p>
+            </section>
+          </div>
+          <div class="modal-footer" id="entryActions">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+            <button type="submit" class="btn btn-primary" id="previewBtn">整理明細預覽</button>
+          </div>
+          <div class="modal-footer d-none" id="summaryActions">
+            <button type="button" class="btn btn-outline-secondary" id="backToEditBtn">返回修改</button>
+            <button type="button" class="btn btn-outline-primary" id="downloadSummaryBtn">下載客戶留存明細</button>
+            <button type="button" class="btn btn-success" id="finalSaveBtn" disabled>確認並儲存</button>
+          </div>
+        </form>
       </div>
     </div>
   </div>
 
-  <!-- 引入 Bootstrap JS -->
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-
-  <!-- 前端與後端溝通邏輯 -->
   <script>
-    // 網頁載入完成後，自動向後端要資料
-    document.addEventListener("DOMContentLoaded", loadCustomers);
+    var customers = [];
+    var customerModal;
+    var currentCustomerAttachments = [];
+    var pendingSavePayload = null;
+    var summaryWasDownloaded = false;
+    var itemSequence = 0;
+    var garmentTypes = [
+      '短袖運動服', '長袖運動服', '短袖制服', '長袖制服', '西裝外套', '運動外套',
+      '短褲', '長褲', '襯衫', '西裝褲', '短大衣', '羽絨外套', '裙子'
+    ];
+    var serviceTypes = [
+      '洗衣', '電腦繡學號', '洗衣＋電腦繡學號',
+      '改衣服', '改衣服+洗衣服', '改衣服+繡學號'
+    ];
+    var acceptedMimeTypes = {
+      jpg: ['image/jpeg'], jpeg: ['image/jpeg'], png: ['image/png'], gif: ['image/gif'],
+      webp: ['image/webp'], bmp: ['image/bmp'], tif: ['image/tiff'], tiff: ['image/tiff'],
+      pdf: ['application/pdf'], doc: ['application/msword'],
+      docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document']
+    };
+
+    document.addEventListener('DOMContentLoaded', function() {
+      customerModal = new bootstrap.Modal(document.getElementById('customerModal'));
+      document.getElementById('searchInput').addEventListener('input', renderTable);
+      document.getElementById('listDateMode').addEventListener('change', function() {
+        var isRange = this.value === 'range';
+        document.getElementById('listToGroup').classList.toggle('d-none', !isRange);
+        renderTable();
+      });
+      ['listDateFrom', 'listDateTo'].forEach(function(id) {
+        document.getElementById(id).addEventListener('change', renderTable);
+      });
+      document.getElementById('todayButton').addEventListener('click', setTodayFilter);
+      document.getElementById('reportPeriod').addEventListener('change', renderReport);
+      document.getElementById('reportDate').addEventListener('change', renderReport);
+      document.getElementById('enableCleanupButton').addEventListener('click', enableCapacityCleanup);
+      document.getElementById('disableCleanupButton').addEventListener('click', disableCapacityCleanup);
+      document.getElementById('customerTableBody').addEventListener('click', handleTableAction);
+      document.getElementById('customerForm').addEventListener('submit', previewOrder);
+      document.getElementById('addItemBtn').addEventListener('click', function() {
+        addItemCard();
+        invalidateSummary();
+      });
+      document.getElementById('itemsContainer').addEventListener('click', handleItemAction);
+      document.getElementById('itemsContainer').addEventListener('input', invalidateSummary);
+      document.getElementById('itemsContainer').addEventListener('change', function(event) {
+        if (event.target.matches('[data-field="files"]')) {
+          renderItemAttachmentNames(event.target.closest('.item-card'));
+        }
+        invalidateSummary();
+      });
+      document.getElementById('entryView').addEventListener('input', invalidateSummary);
+      document.getElementById('entryView').addEventListener('change', invalidateSummary);
+      document.getElementById('backToEditBtn').addEventListener('click', showEntryView);
+      document.getElementById('downloadSummaryBtn').addEventListener('click', downloadSummary);
+      document.getElementById('finalSaveBtn').addEventListener('click', submitOrder);
+      document.getElementById('customerModal').addEventListener('hidden.bs.modal', resetForm);
+      var today = getTaipeiToday();
+      document.getElementById('listDateFrom').value = today;
+      document.getElementById('listDateTo').value = today;
+      document.getElementById('reportDate').value = today;
+      renderReport();
+      refreshCapacityCleanupStatus();
+      loadCustomers();
+    });
 
     function loadCustomers() {
-      // 呼叫 Code.gs 中的 getCustomers()
       google.script.run
-        .withSuccessHandler(renderTable)
-        .withFailureHandler(function(err) {
-          alert("載入失敗: " + err.message);
+        .withSuccessHandler(function(data) {
+          customers = Array.isArray(data) ? data : [];
+          renderTable();
+          renderReport();
+          refreshCapacityCleanupStatus();
+        })
+        .withFailureHandler(function(error) {
+          showNotice('載入失敗：' + error.message, 'danger');
+          document.getElementById('customerTableBody').innerHTML =
+            '<tr><td colspan="9" class="text-center py-4 text-danger">無法載入資料，請稍後重試。</td></tr>';
         })
         .getCustomers();
     }
 
-    function renderTable(customers) {
-      var tbody = document.getElementById("customerTableBody");
-      if (!customers || customers.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="text-center py-4 text-muted">目前尚無客戶資料</td></tr>';
+    function getCustomerItems(customer) {
+      if (Array.isArray(customer.items) && customer.items.length) return customer.items;
+      return [{
+        serviceType: customer.serviceType || '洗衣',
+        garmentType: customer.garmentType || '',
+        quantity: customer.quantity || 1,
+        amount: customer.amount || 0,
+        customization: customer.notes || '',
+        embroideryText: customer.embroideryText || '',
+        attachments: []
+      }];
+    }
+
+    function getAllAttachments(customer) {
+      var attachments = Array.isArray(customer.attachments) ? customer.attachments.slice() : [];
+      getCustomerItems(customer).forEach(function(item) {
+        if (Array.isArray(item.attachments)) attachments = attachments.concat(item.attachments);
+      });
+      return attachments;
+    }
+
+    function getTaipeiToday() {
+      var parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(new Date());
+      var values = {};
+      parts.forEach(function(part) { values[part.type] = part.value; });
+      return values.year + '-' + values.month + '-' + values.day;
+    }
+
+    function getCustomerDate(customer) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(customer.businessDate || '')) return customer.businessDate;
+      if (!customer.createdAt) return '未知日期';
+      var date = new Date(customer.createdAt);
+      if (isNaN(date.getTime())) return '未知日期';
+      var parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(date);
+      var values = {};
+      parts.forEach(function(part) { values[part.type] = part.value; });
+      return values.year + '-' + values.month + '-' + values.day;
+    }
+
+    function parseDateKey(dateKey) {
+      var parts = dateKey.split('-').map(Number);
+      return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    }
+
+    function formatDateKey(date) {
+      return date.getUTCFullYear() + '-' +
+        String(date.getUTCMonth() + 1).padStart(2, '0') + '-' +
+        String(date.getUTCDate()).padStart(2, '0');
+    }
+
+    function setTodayFilter() {
+      var today = getTaipeiToday();
+      document.getElementById('listDateMode').value = 'day';
+      document.getElementById('listDateFrom').value = today;
+      document.getElementById('listDateTo').value = today;
+      document.getElementById('listToGroup').classList.add('d-none');
+      renderTable();
+    }
+
+    function getCustomerOrderTotals(customer) {
+      var items = getCustomerItems(customer);
+      return {
+        quantity: items.reduce(function(total, item) { return total + Number(item.quantity || 0); }, 0),
+        amount: items.reduce(function(total, item) { return total + Number(item.amount || 0); }, 0)
+      };
+    }
+
+    function getListDateRange() {
+      var mode = document.getElementById('listDateMode').value;
+      if (mode === 'all') return { from: '', to: '' };
+      var from = document.getElementById('listDateFrom').value;
+      var to = mode === 'range' ? document.getElementById('listDateTo').value : from;
+      return { from: from, to: to };
+    }
+
+    function renderTable() {
+      var tbody = document.getElementById('customerTableBody');
+      var query = document.getElementById('searchInput').value.trim().toLocaleLowerCase();
+      var dateMode = document.getElementById('listDateMode').value;
+      var dateRange = getListDateRange();
+      var dateLabel = dateMode === 'all' ? '全部日期' :
+        (dateMode === 'range' ? (dateRange.from || '未選起始日') + ' 至 ' + (dateRange.to || '未選結束日') :
+          (dateRange.from || '請選擇日期'));
+      document.getElementById('listDateLabel').textContent = '目前查詢：' + dateLabel;
+
+      if (dateMode !== 'all' && dateRange.from && dateRange.to && dateRange.from > dateRange.to) {
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-danger">起始日期不可晚於結束日期。</td></tr>';
+        document.getElementById('recordCount').textContent = '0';
+        return;
+      }
+      var filtered = customers.filter(function(customer) {
+        var businessDate = getCustomerDate(customer);
+        if (dateMode !== 'all' && (!dateRange.from || !dateRange.to ||
+            businessDate < dateRange.from || businessDate > dateRange.to)) return false;
+        var itemsText = getCustomerItems(customer).map(function(item) {
+          return [item.serviceType, item.garmentType, item.customization, item.embroideryText].join(' ');
+        }).join(' ');
+        var attachmentNames = getAllAttachments(customer).map(function(file) {
+          return file && file.name ? file.name : '';
+        }).join(' ');
+        var searchable = [
+          customer.name, customer.phone, customer.email, customer.school,
+          customer.studentName, customer.studentNumber, customer.notes,
+          itemsText, attachmentNames
+        ].join(' ').toLocaleLowerCase();
+        return searchable.indexOf(query) !== -1;
+      });
+
+      document.getElementById('recordCount').textContent =
+        query ? filtered.length + ' / ' + customers.length : customers.length;
+      if (!filtered.length) {
+        var message = customers.length ? '此日期或搜尋條件下沒有收件紀錄' : '目前尚無收件紀錄，請新增第一筆資料。';
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-muted">' + message + '</td></tr>';
         return;
       }
 
-      tbody.innerHTML = customers.map(c => `
-        <tr>
-          <td class="fw-bold">${escapeHtml(c.name || '')}</td>
-          <td>${escapeHtml(c.email || '')}</td>
-          <td>${escapeHtml(c.phone || '')}</td>
-          <td>${escapeHtml(c.company || '')}</td>
-          <td><span class="badge bg-success">${escapeHtml(c.status || 'Active')}</span></td>
-          <td><small class="text-muted">${c.createdAt ? new Date(c.createdAt).toLocaleString() : ''}</small></td>
-        </tr>
-      `).join('');
+      filtered.sort(function(a, b) {
+        var dateCompare = getCustomerDate(b).localeCompare(getCustomerDate(a));
+        if (dateCompare) return dateCompare;
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      });
+      var lastDate = '';
+      tbody.innerHTML = filtered.map(function(customer) {
+        var customerDate = getCustomerDate(customer);
+        var groupHeading = '';
+        if (customerDate !== lastDate) {
+          lastDate = customerDate;
+          groupHeading = '<tr class="table-secondary"><th colspan="9">' +
+            escapeHtml(customerDate === '未知日期' ? customerDate : '收件日期：' + customerDate) +
+            '</th></tr>';
+        }
+        var schoolStudent = [customer.school, customer.studentName, customer.studentNumber]
+          .filter(Boolean).map(escapeHtml).join('<br>');
+        var receivedText = customer.createdAt ? new Date(customer.createdAt).toLocaleTimeString([], {
+          hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Taipei'
+        }) : '';
+        var items = getCustomerItems(customer);
+        var itemHtml = items.map(function(item, index) {
+          return '<div class="mb-1"><span class="text-muted">' + (index + 1) + '.</span> ' +
+            escapeHtml(item.serviceType || '') + '／' + escapeHtml(item.garmentType || '未選衣物') +
+            ' × ' + escapeHtml(item.quantity || 1) +
+            (item.customization ? '<br><small class="text-muted">' + escapeHtml(item.customization) + '</small>' : '') +
+            (item.embroideryText ? '<br><small class="text-muted">繡字：' + escapeHtml(item.embroideryText) + '</small>' : '') +
+          '</div>';
+        }).join('');
+        var attachments = getAllAttachments(customer);
+        var attachmentHtml = attachments.map(function(file) {
+          if (!file || !file.id) return '';
+          return '<a href="https://drive.google.com/open?id=' + encodeURIComponent(file.id) +
+            '" target="_blank" rel="noopener noreferrer">' + escapeHtml(file.name || '附件') + '</a>';
+        }).filter(Boolean).join('<br>');
+        var totals = getCustomerOrderTotals(customer);
+        return groupHeading + '<tr>' +
+          '<td><div class="fw-semibold">' + escapeHtml(customer.name || '') + '</div>' +
+            '<small class="text-muted">' + escapeHtml(customer.phone || '') + '</small>' +
+            (customer.email ? '<br><small class="text-muted">' + escapeHtml(customer.email) + '</small>' : '') +
+            (receivedText ? '<br><small class="text-muted">時間：' + escapeHtml(receivedText) + '</small>' : '') +
+          '</td>' +
+          '<td>' + (schoolStudent || '<span class="text-muted">—</span>') + '</td>' +
+          '<td class="item-details">' + itemHtml + '</td>' +
+          '<td>' + escapeHtml(totals.quantity) + '</td>' +
+          '<td>NT$' + escapeHtml(totals.amount) + '</td>' +
+          '<td><span class="badge ' + (customer.paid ? 'text-bg-success' : 'text-bg-warning') + '">' +
+            (customer.paid ? '已付款' : '未付款') + '</span></td>' +
+          '<td>' + (attachmentHtml || '<span class="text-muted">—</span>') + '</td>' +
+          '<td class="notes-cell">' + (escapeHtml(customer.notes || '') || '<span class="text-muted">—</span>') + '</td>' +
+          '<td class="text-end text-nowrap">' +
+            '<button type="button" class="btn btn-sm btn-outline-primary me-1" data-action="edit" data-id="' +
+              escapeHtml(customer.id) + '">編輯</button>' +
+            '<button type="button" class="btn btn-sm btn-outline-danger" data-action="delete" data-id="' +
+              escapeHtml(customer.id) + '">刪除</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
     }
 
-    // 監聽表單送出事件
-    document.getElementById("customerForm").addEventListener("submit", function(e) {
-      e.preventDefault();
-      
-      var submitBtn = document.getElementById("submitBtn");
-      submitBtn.disabled = true;
-      submitBtn.innerText = "儲存中...";
+    function getReportDateRange() {
+      var selectedDate = document.getElementById('reportDate').value || getTaipeiToday();
+      var date = parseDateKey(selectedDate);
+      var period = document.getElementById('reportPeriod').value;
+      var start;
+      var end;
+      if (period === 'week') {
+        start = new Date(date);
+        var daysFromMonday = (start.getUTCDay() + 6) % 7;
+        start.setUTCDate(start.getUTCDate() - daysFromMonday);
+        end = new Date(start);
+        end.setUTCDate(end.getUTCDate() + 6);
+      } else if (period === 'year') {
+        start = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+        end = new Date(Date.UTC(date.getUTCFullYear(), 11, 31));
+      } else {
+        start = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+        end = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0));
+      }
+      return { start: formatDateKey(start), end: formatDateKey(end), period: period };
+    }
 
-      var formData = {
-        name: document.getElementById("name").value,
-        email: document.getElementById("email").value,
-        phone: document.getElementById("phone").value,
-        company: document.getElementById("company").value,
-        status: "Active"
-      };
+    function renderReport() {
+      if (!document.getElementById('reportPeriod')) return;
+      var range = getReportDateRange();
+      var relevant = customers.filter(function(customer) {
+        var date = getCustomerDate(customer);
+        return date !== '未知日期' && date >= range.start && date <= range.end;
+      });
+      var customerKeys = {};
+      var orderCount = relevant.length;
+      var itemCount = 0;
+      var quantity = 0;
+      var revenue = 0;
+      var paid = 0;
+      relevant.forEach(function(customer) {
+        var key = String(customer.phone || customer.name || customer.id);
+        customerKeys[key] = true;
+        itemCount += getCustomerItems(customer).length;
+        var totals = getCustomerOrderTotals(customer);
+        quantity += totals.quantity;
+        revenue += totals.amount;
+        if (customer.paid) paid += totals.amount;
+      });
+      document.getElementById('reportPeriodLabel').textContent =
+        range.start + ' 至 ' + range.end;
+      document.getElementById('metricOrders').textContent = orderCount;
+      document.getElementById('metricCustomers').textContent = Object.keys(customerKeys).length;
+      document.getElementById('metricQuantity').textContent = quantity + ' 件／' + itemCount + ' 項';
+      document.getElementById('metricRevenue').textContent = 'NT$' + revenue.toLocaleString('zh-TW');
+      document.getElementById('metricPaid').textContent = 'NT$' + paid.toLocaleString('zh-TW');
+      document.getElementById('metricUnpaid').textContent = 'NT$' + (revenue - paid).toLocaleString('zh-TW');
+      updateCapacityEstimate();
+    }
 
-      // 呼叫 Code.gs 中的 addCustomer(formData)
+    function updateCapacityEstimate() {
+      var notice = document.getElementById('capacityNotice');
+      var estimatedBytes = new Blob([JSON.stringify(customers)]).size;
+      var freeTierBytes = 1024 * 1024 * 1024;
+      var percent = estimatedBytes / freeTierBytes * 100;
+      var sizeText = estimatedBytes < 1024 * 1024
+        ? (estimatedBytes / 1024).toFixed(1) + ' KiB'
+        : (estimatedBytes / (1024 * 1024)).toFixed(2) + ' MiB';
+      var type = percent >= 95 ? 'danger' : (percent >= 80 ? 'warning' : 'success');
+      notice.className = 'alert alert-' + type + ' mt-3 mb-0 py-2';
+      notice.textContent = '本平台已載入文件內容估算：' + sizeText +
+        '（約為 Firestore 免費方案 1 GiB 儲存額度的 ' + percent.toFixed(3) +
+        '%）。此為粗略估算，不代表實際用量或帳單；接近上限時請至 Firebase Console 確認。';
+    }
+
+    function refreshCapacityCleanupStatus() {
       google.script.run
-        .withSuccessHandler(function(res) {
-          alert(res.message);
-          // 關閉 Modal
-          var modalEl = document.getElementById('customerModal');
-          var modal = bootstrap.Modal.getInstance(modalEl);
-          modal.hide();
-          
-          // 清空表單並重設按鈕
-          document.getElementById("customerForm").reset();
-          submitBtn.disabled = false;
-          submitBtn.innerText = "儲存";
+        .withSuccessHandler(function(status) {
+          var cleanupStatus = document.getElementById('cleanupStatus');
+          var enabled = status && status.enabled;
+          var resultText = status && status.lastResult && status.lastResult.message
+            ? ' 最近檢查：' + status.lastResult.message
+            : '';
+          var lastRunText = status && status.lastRunAt
+            ? ' 上次執行：' + new Date(status.lastRunAt).toLocaleString()
+            : '';
+          cleanupStatus.textContent = (enabled ? '自動封存清理已啟用（每日排程）' : '自動封存清理未啟用。') +
+            lastRunText + resultText;
+          document.getElementById('enableCleanupButton').disabled = !!enabled;
+          document.getElementById('disableCleanupButton').disabled = !enabled;
+        })
+        .withFailureHandler(function(error) {
+          document.getElementById('cleanupStatus').textContent =
+            '無法讀取自動清理狀態：' + error.message;
+        })
+        .getCapacityCleanupStatus();
+    }
 
-          // 重新載入表格
+    function enableCapacityCleanup() {
+      var confirmed = confirm(
+        '啟用後，系統會每日檢查本平台文件大小估算。估算達 Firestore 免費額度參考值 80% 時，會先將超過 2 年的最舊收件資料及附件副本封存到 Google Drive，再刪除 Firestore 紀錄並將原附件移至垃圾桶。每次最多 20 筆。估算不含索引或其他集合，可能與 Firebase Console 的實際用量不同。確定啟用？'
+      );
+      if (!confirmed) return;
+      var button = document.getElementById('enableCleanupButton');
+      button.disabled = true;
+      google.script.run
+        .withSuccessHandler(function() {
+          showNotice('每日封存清理已啟用。', 'success');
+          refreshCapacityCleanupStatus();
+        })
+        .withFailureHandler(function(error) {
+          button.disabled = false;
+          showNotice('啟用自動清理失敗：' + error.message, 'danger');
+        })
+        .setupCapacityCleanup();
+    }
+
+    function disableCapacityCleanup() {
+      if (!confirm('確定停用每日自動封存清理？')) return;
+      var button = document.getElementById('disableCleanupButton');
+      button.disabled = true;
+      google.script.run
+        .withSuccessHandler(function() {
+          showNotice('每日自動封存清理已停用。', 'success');
+          refreshCapacityCleanupStatus();
+        })
+        .withFailureHandler(function(error) {
+          button.disabled = false;
+          showNotice('停用自動清理失敗：' + error.message, 'danger');
+        })
+        .disableCapacityCleanup();
+    }
+
+    function createItemCard(item) {
+      var card = document.createElement('section');
+      var itemId = item && item.itemId ? item.itemId : createItemId();
+      card.className = 'card item-card';
+      card.dataset.itemId = itemId;
+      card.innerHTML =
+        '<div class="card-body">' +
+          '<div class="d-flex justify-content-between align-items-center mb-3">' +
+            '<h4 class="h6 mb-0 item-heading">衣物品項</h4>' +
+            '<button type="button" class="btn btn-sm btn-outline-danger" data-action="remove-item">移除此品項</button>' +
+          '</div>' +
+          '<div class="row g-3">' +
+            '<div class="col-md-6"><label class="form-label">服務類型 *</label>' +
+              '<select class="form-select" data-field="serviceType" required>' +
+                '<option value="">請選擇服務類型</option>' +
+                serviceTypes.map(function(type) {
+                  return '<option value="' + escapeHtml(type) + '">' + escapeHtml(type) + '</option>';
+                }).join('') +
+              '</select></div>' +
+            '<div class="col-md-6"><label class="form-label">衣物種類 *</label>' +
+              '<select class="form-select" data-field="garmentType" required>' +
+                '<option value="">請選擇衣物種類</option>' +
+                garmentTypes.map(function(type) {
+                  return '<option value="' + escapeHtml(type) + '">' + escapeHtml(type) + '</option>';
+                }).join('') +
+              '</select></div>' +
+            '<div class="col-md-3"><label class="form-label">件數 *</label>' +
+              '<input class="form-control" type="number" data-field="quantity" min="1" max="100" step="1" value="1" required></div>' +
+            '<div class="col-md-3"><label class="form-label">此品項金額</label>' +
+              '<input class="form-control" type="number" data-field="amount" min="0" step="1" value="0" required></div>' +
+            '<div class="col-md-6"><label class="form-label">繡字內容</label>' +
+              '<input class="form-control" type="text" data-field="embroideryText" maxlength="200" placeholder="姓名、班級、學號等"></div>' +
+            '<div class="col-12"><label class="form-label">此件客製／改衣需求</label>' +
+              '<textarea class="form-control" data-field="customization" rows="2" maxlength="1000" placeholder="例如：袖口改短 2 公分、褲管收窄、繡字位置與顏色"></textarea></div>' +
+            '<div class="col-12"><label class="form-label">此件參考附件</label>' +
+              '<input class="form-control" type="file" data-field="files" ' +
+                'accept="image/jpeg,image/png,image/gif,image/webp,image/bmp,image/tiff,application/pdf,.doc,.docx" multiple>' +
+              '<div class="form-text">圖片、PDF 或 Word；每檔最多 4 MB，整筆紀錄最多 5 個附件。</div>' +
+              '<div class="small attachment-list mt-1" data-role="file-names"></div>' +
+              '<div class="small attachment-list mt-1" data-role="saved-files"></div></div>' +
+          '</div>' +
+        '</div>';
+
+      if (item) {
+        card.querySelector('[data-field="serviceType"]').value = item.serviceType || '洗衣';
+        var garmentSelect = card.querySelector('[data-field="garmentType"]');
+        var garmentType = item.garmentType || '';
+        if (garmentType && !garmentTypes.includes(garmentType)) {
+          var legacyOption = document.createElement('option');
+          legacyOption.value = garmentType;
+          legacyOption.textContent = garmentType + '（舊資料）';
+          garmentSelect.appendChild(legacyOption);
+        }
+        garmentSelect.value = garmentType;
+        card.querySelector('[data-field="quantity"]').value = item.quantity || 1;
+        card.querySelector('[data-field="amount"]').value = item.amount || 0;
+        card.querySelector('[data-field="embroideryText"]').value = item.embroideryText || '';
+        card.querySelector('[data-field="customization"]').value = item.customization || '';
+      }
+
+      var savedAttachments = item && Array.isArray(item.attachments) ? item.attachments : [];
+      card._savedAttachments = savedAttachments;
+      card.querySelector('[data-role="saved-files"]').innerHTML = savedAttachments.map(function(file) {
+        if (!file || !file.id) return '';
+        return '<div>已存檔：<a target="_blank" rel="noopener noreferrer" href="https://drive.google.com/open?id=' +
+          encodeURIComponent(file.id) + '">' + escapeHtml(file.name || '附件') + '</a></div>';
+      }).join('');
+      var removeButton = card.querySelector('[data-action="remove-item"]');
+      if (savedAttachments.length) {
+        removeButton.disabled = true;
+        removeButton.title = '此品項已有附件，為避免遺失附件不能移除';
+      }
+      return card;
+    }
+
+    function createItemId() {
+      itemSequence += 1;
+      return 'item-' + Date.now() + '-' + itemSequence;
+    }
+
+    function addItemCard(item) {
+      document.getElementById('itemsContainer').appendChild(createItemCard(item));
+      updateItemHeadings();
+    }
+
+    function updateItemHeadings() {
+      Array.prototype.forEach.call(document.querySelectorAll('#itemsContainer .item-card'), function(card, index) {
+        card.querySelector('.item-heading').textContent = '衣物品項 ' + (index + 1);
+        card.querySelector('[data-action="remove-item"]').disabled =
+          card._savedAttachments.length > 0 || document.querySelectorAll('#itemsContainer .item-card').length === 1;
+      });
+    }
+
+    function handleItemAction(event) {
+      var button = event.target.closest('[data-action="remove-item"]');
+      if (!button || button.disabled) return;
+      button.closest('.item-card').remove();
+      updateItemHeadings();
+      invalidateSummary();
+    }
+
+    function renderItemAttachmentNames(card) {
+      var input = card.querySelector('[data-field="files"]');
+      var list = card.querySelector('[data-role="file-names"]');
+      list.textContent = Array.prototype.map.call(input.files, function(file) {
+        return '待上傳：' + file.name;
+      }).join('、');
+    }
+
+    function openNewCustomerModal() {
+      resetForm();
+      addItemCard();
+      customerModal.show();
+    }
+
+    function handleTableAction(event) {
+      var button = event.target.closest('button[data-action]');
+      if (!button) return;
+      var customer = customers.find(function(item) { return item.id === button.dataset.id; });
+      if (!customer) {
+        showNotice('找不到這筆資料，請重新整理。', 'warning');
+        return;
+      }
+
+      if (button.dataset.action === 'edit') {
+        resetForm();
+        document.getElementById('customerId').value = customer.id;
+        document.getElementById('name').value = customer.name || '';
+        document.getElementById('phone').value = customer.phone || '';
+        document.getElementById('email').value = customer.email || '';
+        document.getElementById('school').value = customer.school || '';
+        document.getElementById('studentName').value = customer.studentName || '';
+        document.getElementById('studentNumber').value = customer.studentNumber || '';
+        document.getElementById('notes').value = customer.notes || '';
+        document.getElementById('paid').checked = customer.paid === true;
+        currentCustomerAttachments = Array.isArray(customer.attachments) ? customer.attachments.slice() : [];
+        if (currentCustomerAttachments.length) {
+          document.getElementById('existingOrderAttachments').textContent =
+            '既有收件附件會保留：' + currentCustomerAttachments.map(function(file) { return file.name; }).join('、');
+        }
+        getCustomerItems(customer).forEach(addItemCard);
+        document.getElementById('modalTitle').textContent = '編輯收件紀錄';
+        customerModal.show();
+      } else if (button.dataset.action === 'delete') {
+        if (!confirm('確定要刪除「' + customer.name + '」的這筆收件紀錄嗎？此操作無法復原。')) return;
+        button.disabled = true;
+        google.script.run
+          .withSuccessHandler(function(result) {
+            showNotice(result.message, 'success');
+            loadCustomers();
+          })
+          .withFailureHandler(function(error) {
+            button.disabled = false;
+            showNotice('刪除失敗：' + error.message, 'danger');
+          })
+          .deleteCustomer(customer.id);
+      }
+    }
+
+    function collectOrderData() {
+      var cards = Array.prototype.slice.call(document.querySelectorAll('#itemsContainer .item-card'));
+      var items = cards.map(function(card, index) {
+        var quantity = Number(card.querySelector('[data-field="quantity"]').value);
+        var amount = Number(card.querySelector('[data-field="amount"]').value || 0);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+          throw new Error('第 ' + (index + 1) + ' 個品項的件數需為 1 至 100 的整數。');
+        }
+        if (!Number.isFinite(amount) || amount < 0) {
+          throw new Error('第 ' + (index + 1) + ' 個品項金額必須是 0 或以上。');
+        }
+        return {
+          itemId: card.dataset.itemId,
+          serviceType: card.querySelector('[data-field="serviceType"]').value,
+          garmentType: card.querySelector('[data-field="garmentType"]').value,
+          quantity: quantity,
+          amount: amount,
+          embroideryText: card.querySelector('[data-field="embroideryText"]').value.trim(),
+          customization: card.querySelector('[data-field="customization"]').value.trim(),
+          files: card.querySelector('[data-field="files"]').files,
+          existingAttachments: card._savedAttachments || []
+        };
+      });
+      if (!items.length) throw new Error('請至少新增一個衣物品項。');
+
+      var attachmentCount = currentCustomerAttachments.length;
+      items.forEach(function(item) {
+        attachmentCount += item.existingAttachments.length + item.files.length;
+      });
+      if (attachmentCount > 5) throw new Error('每筆收件紀錄最多保留 5 個附件。');
+
+      var uploads = [];
+      items.forEach(function(item, itemIndex) {
+        Array.prototype.forEach.call(item.files, function(file) {
+          if (file.size > 4 * 1024 * 1024) {
+            throw new Error('「' + file.name + '」超過單檔 4 MB 限制。');
+          }
+          var extension = file.name.indexOf('.') === -1 ? '' : file.name.split('.').pop().toLowerCase();
+          if (!acceptedMimeTypes[extension] || acceptedMimeTypes[extension].indexOf(file.type.toLowerCase()) === -1) {
+            throw new Error('「' + file.name + '」不是支援的圖片、PDF 或 Word 檔案。');
+          }
+          uploads.push({ itemId: item.itemId, file: file });
+        });
+      });
+
+      return {
+        order: {
+          name: document.getElementById('name').value.trim(),
+          phone: document.getElementById('phone').value.trim(),
+          email: document.getElementById('email').value.trim(),
+          school: document.getElementById('school').value.trim(),
+          studentName: document.getElementById('studentName').value.trim(),
+          studentNumber: document.getElementById('studentNumber').value.trim(),
+          notes: document.getElementById('notes').value.trim(),
+          paid: document.getElementById('paid').checked,
+          items: items.map(function(item) {
+            return {
+              itemId: item.itemId,
+              serviceType: item.serviceType,
+              garmentType: item.garmentType,
+              quantity: item.quantity,
+              amount: item.amount,
+              embroideryText: item.embroideryText,
+              customization: item.customization
+            };
+          })
+        },
+        uploads: uploads
+      };
+    }
+
+    function previewOrder(event) {
+      event.preventDefault();
+      var form = document.getElementById('customerForm');
+      if (!form.reportValidity()) return;
+      var collected;
+      try {
+        collected = collectOrderData();
+      } catch (error) {
+        showNotice(error.message, 'warning');
+        return;
+      }
+
+      var previewButton = document.getElementById('previewBtn');
+      previewButton.disabled = true;
+      previewButton.textContent = '整理明細中...';
+      Promise.all(collected.uploads.map(function(upload) {
+        return readFileAsBase64(upload.file).then(function(data) {
+          data.itemId = upload.itemId;
+          return data;
+        });
+      })).then(function(uploadedFiles) {
+        pendingSavePayload = { order: collected.order, uploadedFiles: uploadedFiles };
+        summaryWasDownloaded = false;
+        document.getElementById('finalSaveBtn').disabled = true;
+        renderSummary(collected.order, collected.uploads);
+        document.getElementById('entryView').classList.add('d-none');
+        document.getElementById('entryActions').classList.add('d-none');
+        document.getElementById('summaryView').classList.remove('d-none');
+        document.getElementById('summaryActions').classList.remove('d-none');
+        document.querySelector('#customerModal .modal-body').scrollTop = 0;
+      }).catch(function(error) {
+        showNotice('讀取附件失敗：' + error.message, 'danger');
+      }).finally(function() {
+        previewButton.disabled = false;
+        previewButton.textContent = '整理明細預覽';
+      });
+    }
+
+    function renderSummary(order, pendingUploads) {
+      var totalQuantity = order.items.reduce(function(total, item) { return total + item.quantity; }, 0);
+      var totalAmount = order.items.reduce(function(total, item) { return total + item.amount; }, 0);
+      var existing = currentCustomerAttachments.map(function(file) { return file.name; });
+      order.items.forEach(function(item) {
+        var card = document.querySelector('[data-item-id="' + item.itemId + '"]');
+        (card._savedAttachments || []).forEach(function(file) { existing.push(file.name); });
+      });
+      var newFiles = pendingUploads.map(function(upload) { return upload.file.name; });
+      var rows = order.items.map(function(item, index) {
+        var files = [];
+        var card = document.querySelector('[data-item-id="' + item.itemId + '"]');
+        (card._savedAttachments || []).forEach(function(file) { files.push(file.name); });
+        pendingUploads.filter(function(upload) { return upload.itemId === item.itemId; })
+          .forEach(function(upload) { files.push(upload.file.name); });
+        return '<tr><td>' + (index + 1) + '</td>' +
+          '<td>' + escapeHtml(item.serviceType) + '</td>' +
+          '<td>' + escapeHtml(item.garmentType) + '</td>' +
+          '<td>' + escapeHtml(item.quantity) + '</td>' +
+          '<td>' + escapeHtml(item.embroideryText || '—') + '</td>' +
+          '<td class="pre-wrap">' + escapeHtml(item.customization || '—') + '</td>' +
+          '<td>NT$' + escapeHtml(item.amount) + '</td>' +
+          '<td>' + escapeHtml(files.join('、') || '—') + '</td></tr>';
+      }).join('');
+      document.getElementById('summaryContent').innerHTML =
+        '<div class="card mb-3"><div class="card-body">' +
+          '<div><strong>客戶：</strong>' + escapeHtml(order.name) + '</div>' +
+          '<div><strong>電話：</strong>' + escapeHtml(order.phone) + '</div>' +
+          '<div><strong>Email：</strong>' + escapeHtml(order.email || '—') + '</div>' +
+          '<div><strong>學校：</strong>' + escapeHtml(order.school || '—') + '</div>' +
+          '<div><strong>學生：</strong>' + escapeHtml(order.studentName || '—') +
+            (order.studentNumber ? '（學號：' + escapeHtml(order.studentNumber) + '）' : '') + '</div>' +
+          '<div><strong>付款狀態：</strong>' + (order.paid ? '已付款' : '未付款') + '</div>' +
+          (order.notes ? '<div><strong>整筆備註：</strong>' + escapeHtml(order.notes) + '</div>' : '') +
+        '</div></div>' +
+        '<div class="table-responsive"><table class="table table-bordered table-sm align-middle">' +
+          '<thead class="table-light"><tr><th>#</th><th>服務</th><th>衣物</th><th>件數</th>' +
+            '<th>繡字內容</th><th>客製／改衣需求</th><th>金額</th><th>附件</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody>' +
+          '<tfoot class="table-light"><tr><th colspan="3">合計</th><th>' + escapeHtml(totalQuantity) +
+            '</th><th colspan="2"></th><th>NT$' + escapeHtml(totalAmount) + '</th><th></th></tr></tfoot>' +
+        '</table></div>' +
+        '<div class="small text-muted">既有附件：' + escapeHtml(existing.join('、') || '無') +
+          '<br>本次新增附件：' + escapeHtml(newFiles.join('、') || '無') + '</div>';
+    }
+
+    function showEntryView() {
+      pendingSavePayload = null;
+      summaryWasDownloaded = false;
+      document.getElementById('entryView').classList.remove('d-none');
+      document.getElementById('entryActions').classList.remove('d-none');
+      document.getElementById('summaryView').classList.add('d-none');
+      document.getElementById('summaryActions').classList.add('d-none');
+      document.getElementById('finalSaveBtn').disabled = true;
+    }
+
+    function invalidateSummary() {
+      if (document.getElementById('summaryView').classList.contains('d-none')) return;
+      showEntryView();
+    }
+
+    function downloadSummary() {
+      if (!pendingSavePayload) return;
+      var order = pendingSavePayload.order;
+      var totalAmount = order.items.reduce(function(total, item) { return total + item.amount; }, 0);
+      var totalQuantity = order.items.reduce(function(total, item) { return total + item.quantity; }, 0);
+      var legacyAttachmentNames = currentCustomerAttachments.map(function(file) { return file.name; });
+      var rows = order.items.map(function(item, index) {
+        var card = document.querySelector('[data-item-id="' + item.itemId + '"]');
+        var names = (card._savedAttachments || []).map(function(file) { return file.name; });
+        pendingSavePayload.uploadedFiles.filter(function(file) { return file.itemId === item.itemId; })
+          .forEach(function(file) { names.push(file.name); });
+        return '<tr><td>' + (index + 1) + '</td><td>' + escapeHtml(item.serviceType) +
+          '</td><td>' + escapeHtml(item.garmentType) + '</td><td>' + escapeHtml(item.quantity) +
+          '</td><td>' + escapeHtml(item.embroideryText || '—') + '</td><td>' +
+          escapeHtml(item.customization || '—') + '</td><td>NT$' + escapeHtml(item.amount) +
+          '</td><td>' + escapeHtml(names.join('、') || '—') + '</td></tr>';
+      }).join('');
+      var html = '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>收件明細</title>' +
+        '<style>body{font:16px Arial,sans-serif;color:#222;max-width:1000px;margin:32px auto;padding:0 20px}' +
+        'h1{font-size:24px}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{border:1px solid #aaa;' +
+        'padding:8px;text-align:left;vertical-align:top}th{background:#f0f0f0}.pre{white-space:pre-wrap}' +
+        '.total{text-align:right;font-size:20px;margin-top:20px}@media print{button{display:none}}</style></head><body>' +
+        '<h1>洗衣／改衣／學號繡製收件明細</h1><p>建立時間：' + escapeHtml(new Date().toLocaleString()) + '</p>' +
+        '<p>客戶：' + escapeHtml(order.name) + '　電話：' + escapeHtml(order.phone) + '</p>' +
+        '<p>Email：' + escapeHtml(order.email || '—') + '　學校：' + escapeHtml(order.school || '—') + '</p>' +
+        '<p>學生：' + escapeHtml(order.studentName || '—') + '　學號：' + escapeHtml(order.studentNumber || '—') + '</p>' +
+        '<p>付款狀態：' + (order.paid ? '已付款' : '未付款') + '</p>' +
+        '<table><thead><tr><th>#</th><th>服務</th><th>衣物</th><th>件數</th><th>繡字內容</th>' +
+        '<th>客製／改衣需求</th><th>金額</th><th>附件</th></tr></thead><tbody>' + rows +
+        '</tbody><tfoot><tr><th colspan="3">合計</th><th>' + escapeHtml(totalQuantity) +
+        '</th><th colspan="2"></th><th>NT$' + escapeHtml(totalAmount) + '</th><th></th></tr></tfoot></table>' +
+        (legacyAttachmentNames.length ? '<p><strong>既有收件附件：</strong>' +
+          escapeHtml(legacyAttachmentNames.join('、')) + '</p>' : '') +
+        (order.notes ? '<p class="pre"><strong>整筆備註：</strong>' + escapeHtml(order.notes) + '</p>' : '') +
+        '<p>請妥善保存本明細，取件或確認服務時供雙方核對。</p></body></html>';
+      var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement('a');
+      var safeName = (order.name || '客戶').replace(/[\\/:*?"<>|]/g, '_');
+      link.href = url;
+      link.download = '收件明細_' + safeName + '_' + new Date().toISOString().slice(0, 10) + '.html';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+      summaryWasDownloaded = true;
+      document.getElementById('finalSaveBtn').disabled = false;
+      document.getElementById('downloadSummaryBtn').textContent = '已下載，可再次下載';
+    }
+
+    function submitOrder() {
+      if (!pendingSavePayload || !summaryWasDownloaded) return;
+      var button = document.getElementById('finalSaveBtn');
+      button.disabled = true;
+      button.textContent = '儲存中...';
+      var id = document.getElementById('customerId').value;
+      var request = google.script.run
+        .withSuccessHandler(function(result) {
+          customerModal.hide();
+          showNotice(result.message, 'success');
           loadCustomers();
         })
-        .withFailureHandler(function(err) {
-          alert("新增失敗: " + err.message);
-          submitBtn.disabled = false;
-          submitBtn.innerText = "儲存";
-        })
-        .addCustomer(formData);
-    });
+        .withFailureHandler(function(error) {
+          button.disabled = false;
+          button.textContent = '確認並儲存';
+          showNotice('儲存失敗：' + error.message, 'danger');
+        });
+      if (id) request.updateCustomer(id, pendingSavePayload.order, pendingSavePayload.uploadedFiles);
+      else request.addCustomer(pendingSavePayload.order, pendingSavePayload.uploadedFiles);
+    }
 
-    // 簡單的防 XSS 跳脫字元工具
-    function escapeHtml(str) {
-      return String(str).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    function readFileAsBase64(file) {
+      return new Promise(function(resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function() {
+          var result = String(reader.result || '');
+          var comma = result.indexOf(',');
+          if (comma === -1) {
+            reject(new Error('無法讀取「' + file.name + '」。'));
+            return;
+          }
+          resolve({ name: file.name, mimeType: file.type, data: result.slice(comma + 1) });
+        };
+        reader.onerror = function() { reject(new Error('無法讀取「' + file.name + '」。')); };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function resetForm() {
+      var form = document.getElementById('customerForm');
+      if (!form) return;
+      form.reset();
+      document.getElementById('customerId').value = '';
+      document.getElementById('itemsContainer').innerHTML = '';
+      document.getElementById('existingOrderAttachments').textContent = '';
+      document.getElementById('modalTitle').textContent = '新增收件紀錄';
+      currentCustomerAttachments = [];
+      pendingSavePayload = null;
+      summaryWasDownloaded = false;
+      document.getElementById('summaryContent').innerHTML = '';
+      document.getElementById('entryView').classList.remove('d-none');
+      document.getElementById('entryActions').classList.remove('d-none');
+      document.getElementById('summaryView').classList.add('d-none');
+      document.getElementById('summaryActions').classList.add('d-none');
+      document.getElementById('previewBtn').disabled = false;
+      document.getElementById('previewBtn').textContent = '整理明細預覽';
+      document.getElementById('finalSaveBtn').disabled = true;
+      document.getElementById('finalSaveBtn').textContent = '確認並儲存';
+      document.getElementById('downloadSummaryBtn').textContent = '下載客戶留存明細';
+    }
+
+    function showNotice(message, type) {
+      var notice = document.getElementById('notice');
+      notice.className = 'alert alert-' + type;
+      notice.textContent = message;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, function(character) {
+        return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[character];
+      });
     }
   </script>
 </body>
